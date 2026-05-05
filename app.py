@@ -3,6 +3,7 @@ import pickle
 import numpy as np
 import shap
 import pandas as pd
+import os
 
 # ─────────────────────────────────────────────
 # Initialize Flask App
@@ -12,7 +13,8 @@ app = Flask(__name__)
 # ─────────────────────────────────────────────
 # Load FinRaksha AI Model
 # ─────────────────────────────────────────────
-with open(r'R:\FinRaksha_AI\finraksha_model.pkl', 'rb') as f:
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(BASE_DIR, 'finraksha_model.pkl'), 'rb') as f:
     model = pickle.load(f)
 
 print("✅ FinRaksha AI Model Loaded!")
@@ -52,7 +54,7 @@ def home():
     """
 
 # ─────────────────────────────────────────────
-# Route 1: /predict — Fast prediction (original, unchanged)
+# Route 1: /predict — Fast prediction
 # ─────────────────────────────────────────────
 @app.route('/predict', methods=['POST'])
 def predict():
@@ -89,49 +91,36 @@ def predict_explain():
         data = request.get_json()
         transaction_values = np.array(data['transaction']).reshape(1, -1)
 
-        # ── Validate feature count ──────────────────
         if transaction_values.shape[1] != len(FEATURE_NAMES):
             return jsonify({
                 'error': f"Expected {len(FEATURE_NAMES)} features, got {transaction_values.shape[1]}"
             })
 
-        # ── Prediction ──────────────────────────────
         prediction = model.predict(transaction_values)[0]
         probability = model.predict_proba(transaction_values)[0]
 
         result  = "FRAUD"  if prediction == 1 else "NORMAL"
         message = "🚨 Payment Blocked!" if prediction == 1 else "✅ Payment Approved!"
 
-        # ── SHAP Explanation ────────────────────────
         transaction_df = pd.DataFrame(transaction_values, columns=FEATURE_NAMES)
         shap_values    = explainer.shap_values(transaction_df)
 
-        # shap_values shape depends on XGBoost version:
-        # binary output → 1D array; multiclass → list
         if isinstance(shap_values, list):
-            sv = shap_values[1][0]   # fraud class
+            sv = shap_values[1][0]
         else:
-            sv = shap_values[0]      # binary classifier
+            sv = shap_values[0]
 
-        # ── Build feature contribution list ─────────
         contributions = []
-        for name, value, shap_val in zip(
-            FEATURE_NAMES,
-            transaction_values[0],
-            sv
-        ):
+        for name, value, shap_val in zip(FEATURE_NAMES, transaction_values[0], sv):
             contributions.append({
-                'feature'      : name,
-                'value'        : round(float(value), 6),
-                'shap_value'   : round(float(shap_val), 6),
-                'impact'       : 'pushes_toward_fraud'   if shap_val > 0
-                                 else 'pushes_toward_normal'
+                'feature'   : name,
+                'value'     : round(float(value), 6),
+                'shap_value': round(float(shap_val), 6),
+                'impact'    : 'pushes_toward_fraud' if shap_val > 0 else 'pushes_toward_normal'
             })
 
-        # Sort by absolute SHAP impact — most influential first
         contributions.sort(key=lambda x: abs(x['shap_value']), reverse=True)
 
-        # ── Top 5 reasons (human-readable) ──────────
         top_reasons = []
         for c in contributions[:5]:
             direction = "↑ raised fraud risk" if c['shap_value'] > 0 else "↓ lowered fraud risk"
@@ -140,16 +129,15 @@ def predict_explain():
                 f"(SHAP: {c['shap_value']:+.4f})"
             )
 
-        # ── Response ────────────────────────────────
         return jsonify({
-            'status'              : result,
-            'message'             : message,
-            'fraud_probability'   : round(float(probability[1]) * 100, 2),
-            'normal_probability'  : round(float(probability[0]) * 100, 2),
-            'base_fraud_rate'     : round(float(explainer.expected_value), 6),
-            'top_5_reasons'       : top_reasons,
+            'status'                : result,
+            'message'               : message,
+            'fraud_probability'     : round(float(probability[1]) * 100, 2),
+            'normal_probability'    : round(float(probability[0]) * 100, 2),
+            'base_fraud_rate'       : round(float(explainer.expected_value), 6),
+            'top_5_reasons'         : top_reasons,
             'all_shap_contributions': contributions,
-            'startup'             : 'FinRaksha AI 🛡️'
+            'startup'               : 'FinRaksha AI 🛡️'
         })
 
     except Exception as e:
@@ -162,10 +150,10 @@ def predict_explain():
 @app.route('/health', methods=['GET'])
 def health():
     return jsonify({
-        'status'  : '🟢 Live',
-        'model'   : 'XGBoost — FinRaksha AI',
-        'shap'    : '✅ Explainer Active',
-        'founder' : 'Reddy Prakash'
+        'status' : '🟢 Live',
+        'model'  : 'XGBoost — FinRaksha AI',
+        'shap'   : '✅ Explainer Active',
+        'founder': 'Reddy Prakash'
     })
 
 
@@ -173,4 +161,5 @@ def health():
 # Run
 # ─────────────────────────────────────────────
 if __name__ == '__main__':
-    app.run(debug=True, port=5000)
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=False)
